@@ -1,0 +1,8 @@
+# TC-MOB-001 — Login to eWork SFA using the fallback company credentials (default path; see
+# README "Known issues" for why). Tier 1 — dashboard visibility is sufficient; the actual
+# assertion lives in subflows/login_success.yaml (reused by TC-MOB-004/005 as their
+# precondition, so there is exactly one place that defines "login succeeded").
+appId: id.edot.ework
+---
+- launchApp
+- runFlow: subflows/login_success.yaml

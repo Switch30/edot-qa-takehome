@@ -1,0 +1,18 @@
+# TC-MOB-003 — Negative: non-existent Company ID (50492099 — confirmed by the user as a
+# deliberate, reproducible failure case, not a typo). Asserts the EXACT
+# "Failed to login. Please contact Sales Admin." modal text — distinct from TC-MOB-002/006.
+appId: id.edot.ework
+---
+- launchApp
+- runFlow:
+    file: subflows/enter_login_credentials.yaml
+    env:
+      COMPANY_ID: "50492099"
+      USERNAME: ${MOBILE_USERNAME}
+      PASSWORD: ${MOBILE_PASSWORD}
+- assertVisible:
+    text: "Failed to login. Please contact Sales Admin."
+- tapOn:
+    text: "OK"
+- assertVisible:
+    text: "Login"

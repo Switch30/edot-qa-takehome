@@ -1,0 +1,16 @@
+# Web (Phase 2A)
+playwright==1.47.0
+pytest==8.3.3
+pytest-playwright==0.5.2
+allure-pytest==2.13.5
+
+# Shared / config
+python-dotenv==1.0.1
+
+# Phase 3A - AI-generated test data
+pydantic==2.9.2
+Faker==29.0.0
+
+# Phase 3A/3B - AI client (pluggable; only used when an API key is present)
+anthropic==0.36.2
+requests==2.32.3

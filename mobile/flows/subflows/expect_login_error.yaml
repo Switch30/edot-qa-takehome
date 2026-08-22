@@ -1,0 +1,6 @@
+# Shared sub-flow: asserts the login "Oops" dialog is showing the exact given message.
+# Params: MESSAGE - the expected error text.
+appId: id.edot.ework
+---
+- assertVisible: "Oops"
+- assertVisible: "${MESSAGE}"

@@ -1,0 +1,16 @@
+# TC-MOB-002 - Login fails with an invalid Company ID. Negative - asserts the specific
+# error message, not just that login was rejected.
+appId: id.edot.ework
+---
+- launchApp:
+    clearState: true
+- runFlow:
+    file: subflows/enter_login_credentials.yaml
+    env:
+      COMPANY_ID: "9999999"
+      USERNAME: ${MOBILE_USERNAME}
+      PASSWORD: ${MOBILE_PASSWORD}
+- runFlow:
+    file: subflows/expect_login_error.yaml
+    env:
+      MESSAGE: "Failed to login. Please contact Sales Admin."

@@ -1,44 +1,16 @@
 """
 Page Objects for the eSuite login flow.
 
-**MAJOR FINDING (confirmed live, 2026-08-21):** login is NOT a form on esuite.edot.id
-itself. Visiting esuite.edot.id while unauthenticated redirects (OIDC) to a completely
-separate app/domain, **cronus.edot.id** ("eDOT Account Center", client_id=hermes-webapp,
-redirect_uri=https://esuite.edot.id/callback). Unlike the Tailwind eSuite app (which has NO
-data-testid/id/name anywhere - see base_page.py), this Account Center app DOES use real
-`name` attributes on its form fields (`name="username"`, `name="password"`) - a genuinely
-different, more standard frontend stack. This is priority tier 3 ("stable attribute") per
-the brief and is more reliable than anything available in the main eSuite app itself.
+Login is not a form on esuite.edot.id itself - an unauthenticated visit redirects (OIDC) to
+a separate app, cronus.edot.id ("eDOT Account Center"), which (unlike eSuite - see
+base_page.py) does use real `name` attributes on its form fields.
 
-Confirmed flow, screen by screen (walked live with a disposable, deliberately-unregistered
-probe email - no real login was completed, since this session doesn't hold real account
-credentials):
-
-  1. `GET https://esuite.edot.id` (unauthenticated) -> redirects to cronus.edot.id, showing
-     a "Sign In" screen with ONE method button, "Use Email or Username" (only method seen -
-     may be the only one available, not confirmed there are others), and a "Create Account"
-     link.
-  2. Clicking that button reveals the actual step: heading "Login With Email or Username",
-     a real `<input name="username" placeholder="Input Email or Username">`, and a "Log In"
-     button (disabled until the field is non-empty).
-  3. Submitting an EMAIL THAT ISN'T REGISTERED shows a modal (confirmed exact copy, live
-     DOM + screenshot):
-       Heading: "Email Not Registered"
-       Body: "You can continue by creating new account with this email"
-       (the submitted email is echoed in bold below that)
-       Buttons: "Edit" (returns to step 2 with the value preserved - confirmed it does NOT
-       silently register anything) / "Yes, Register".
-     This is TC-WEB-003 exactly.
-
-  4. **NOT CONFIRMED**: what a REGISTERED email's next step looks like (a password field,
-     presumably) - avoided testing this live since it requires a real registered
-     email/username and this session doesn't hold real login credentials for the account
-     holder. A hidden `<input type="hidden" name="password">` was already present in the
-     DOM at step 2 (before password is normally visible), suggesting the password field is
-     likely revealed in-place on the same screen rather than a further redirect - TODO:
-     confirm this and the "Incorrect password" error's exact copy (see TC-WEB-002) the next
-     time a real login is run (e.g. the very first `pytest` run against a real account, or
-     ask the user to confirm via one more screenshot).
+Flow: (1) "Sign In" screen -> "Use Email or Username" button. (2) "Login With Email or
+Username" screen, `input[name="username"]`. (3) An unregistered email shows the "Email Not
+Registered" modal (TC-WEB-003). A registered identifier instead reveals a password field
+in place on the same screen. (4) A wrong password redirects back to the identifier screen
+with an "Incorrect password" error banner. (5) A correct password lands on the dashboard
+("Welcome Back," + "Companies" nav link).
 """
 from __future__ import annotations
 
@@ -73,10 +45,6 @@ class LoginPage(BasePage):
         super().__init__(page)
         self.username_input = self.page.locator('input[name="username"]')
         self.login_button = self.page.get_by_role("button", name="Log In")
-        # TODO(verify): password field's real locator once a registered login is tested -
-        # a hidden `input[name="password"]` exists in the DOM before this point, but its
-        # visible state/placeholder after submitting a registered username was not
-        # confirmed live.
         self.password_input = self.page.locator('input[name="password"]')
 
     def submit_identifier(self, email_or_username: str) -> None:
@@ -85,35 +53,27 @@ class LoginPage(BasePage):
         self.login_button.click()
 
     def expect_email_not_registered_modal(self) -> "EmailNotRegisteredModal":
-        """TC-WEB-003. See module docstring for the confirmed exact copy."""
+        """TC-WEB-003."""
         modal = EmailNotRegisteredModal(self.page)
         expect(modal.heading).to_be_visible()
         return modal
 
     def submit_password(self, password: str) -> None:
-        """TODO(verify): unconfirmed - see module docstring point 4."""
         self.password_input.fill(password)
         self.login_button.click()
 
     def expect_incorrect_password_error(self) -> None:
-        """
-        TC-WEB-002. Confirmed only via an earlier screenshot (not this DOM-inspection
-        pass): the error text includes a dynamic request-id/hash suffix, e.g.
-        "...(0b505168141d47a15dc0e2856d617e49)" - assert on the fixed prefix only. Exact
-        prefix text still not confirmed via DOM - verify before relying on this for a
-        strict assertion.
-        """
-        expect(self.page.get_by_text("Incorrect password", exact=False)).to_be_visible()
+        """TC-WEB-002. A wrong password redirects back to the identifier screen - the
+        password field is gone (not just cleared) and the username field shows again."""
+        error_container = self.page.get_by_text("Incorrect password", exact=False).locator(
+            "xpath=.."
+        )
+        expect(error_container).to_have_text("Incorrect password")
+        expect(self.password_input).not_to_be_visible()
+        expect(self.username_input).to_be_visible()
 
 
 class EmailNotRegisteredModal(BasePage):
-    """
-    Confirmed live + via screenshot, 2026-08-21. Exact copy:
-      Heading: "Email Not Registered"
-      Body: "You can continue by creating new account with this email"
-      Buttons: "Edit", "Yes, Register"
-    """
-
     def __init__(self, page: Page):
         super().__init__(page)
         self.heading = page.get_by_text("Email Not Registered", exact=True)
@@ -124,7 +84,7 @@ class EmailNotRegisteredModal(BasePage):
         self.yes_register_button = page.get_by_role("button", name="Yes, Register")
 
     def click_edit(self) -> LoginPage:
-        """Confirmed live: returns to the identifier screen WITHOUT registering anything -
-        the previously-typed value is preserved."""
+        """Returns to the identifier screen without registering anything - the
+        previously-typed value is preserved."""
         self.edit_button.click()
         return LoginPage(self.page)

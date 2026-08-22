@@ -1,0 +1,100 @@
+# TC-MOB-005 - Create a customer via the New Customer Registration wizard.
+#
+# Locations fills Address/Province/City/District/Sub District manually rather than using
+# the "Use my current location" shortcut, which always resolves to the same GPS point.
+#
+# Maestro has no signature-draw primitive - two swipes approximate one.
+appId: id.edot.ework
+---
+- launchApp:
+    clearState: true
+- runFlow: subflows/login_success.yaml
+
+- tapOn: "New Customer"
+- tapOn: "New Customer Registration"
+- assertVisible: "Basic"
+
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_outlet_name"
+- inputText: "${OUTLET_NAME}"
+- hideKeyboard
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_phone"
+- inputText: "${OUTLET_PHONE}"
+- hideKeyboard
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_email"
+- inputText: "${OUTLET_EMAIL}"
+- hideKeyboard
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_contact_person"
+- inputText: "${CONTACT_PERSON}"
+- hideKeyboard
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_channel"
+- tapOn: "${CHANNEL_TYPE}"
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_outlet_type"
+- tapOn: "${CUSTOMER_TYPE}"
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_action_submit"
+
+- assertVisible: "Locations"
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_address_type"
+- tapOn: "${ADDRESS_TYPE}"
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_input_address"
+- inputText: "${ADDRESS}"
+- hideKeyboard
+# Each "Choose Location" picker closes itself the instant an option is tapped (no separate
+# Apply step needed - Apply is only there for a multi-select mode this flow never uses) and
+# cascades into the next field. Postal Code then auto-fills, same as web.
+- tapOn: "Choose Province"
+- tapOn: "${PROVINCE}"
+- tapOn: "Choose City"
+- tapOn: "${CITY}"
+- tapOn: "Choose District"
+- tapOn: "${DISTRICT}"
+- tapOn: "Choose Sub district"
+- tapOn: "${SUB_DISTRICT}"
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_action_continue"
+
+- assertVisible: "Documents"
+- tapOn:
+    id: "id.edot.ework:id/update_info_item_input_value"
+- inputText: "${KTP_NUMBER}"
+- hideKeyboard
+- tapOn:
+    id: "id.edot.ework:id/btn_upload"
+- tapOn:
+    id: "id.edot.ework:id/btn_capture"
+
+- tapOn:
+    id: "id.edot.ework:id/noo_registration_doc_action_continue"
+- assertVisible: "Approval Signature"
+- swipe:
+    start: "20%, 71%"
+    end: "80%, 76%"
+- swipe:
+    start: "80%, 76%"
+    end: "20%, 81%"
+- tapOn:
+    id: "id.edot.ework:id/update_info_action_submit"
+
+- assertVisible: "Are you sure to save this customer data?"
+- tapOn: "Yes"
+- assertVisible: "Data Saved Successfully"
+- tapOn: "Continue"
+
+# TIER 2 ASSERTION: the new customer must actually be LISTED with its real name, not just
+# that a success screen appeared. New entries are appended at the END of the list (oldest-
+# first, not prepended), and this shared QA account already has 500+ demo customers ahead
+# of it, so this needs max scroll speed and a long timeout to actually reach the bottom.
+- scrollUntilVisible:
+    element:
+      text: "${OUTLET_NAME}"
+    direction: DOWN
+    speed: 100
+    timeout: 120000

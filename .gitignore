@@ -6,6 +6,7 @@ __pycache__/
 
 allure-results/
 allure-report/
+ai/triage_report.md
 
 storage_state.json
 web/.auth/

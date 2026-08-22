@@ -45,18 +45,8 @@ def browser(playwright_instance, pytestconfig):
 
 @pytest.fixture(scope="session")
 def authenticated_storage_state(playwright_instance, browser, base_url):
-    """
-    Logs in ONCE per test session and persists the resulting storage_state to disk, so
-    every test's `page` fixture can start already authenticated without re-running the
-    login flow.
-
-    TODO: the login flow's password step is not yet confirmed against the real DOM (see
-    web/pages/login_page.py's module docstring) - this fixture is structurally correct but
-    will need a small correction once that gap is closed. ESUITE_LOGIN_EMAIL/PASSWORD must
-    be set in .env for this to run at all; if they're unset, tests that need auth should be
-    skipped rather than failing with a confusing error (see the `skip if no credentials`
-    guard below).
-    """
+    """Logs in ONCE per test session and persists the resulting storage_state to disk, so
+    every test's `page` fixture can start already authenticated."""
     email = os.environ.get("ESUITE_LOGIN_EMAIL")
     password = os.environ.get("ESUITE_LOGIN_PASSWORD")
     if not email or not password:
@@ -67,17 +57,19 @@ def authenticated_storage_state(playwright_instance, browser, base_url):
 
     AUTH_DIR.mkdir(exist_ok=True)
 
+    from playwright.sync_api import expect
+
     from web.pages.login_page import SignInMethodPage
 
     context = browser.new_context()
     page = context.new_page()
     login = SignInMethodPage(page).goto(base_url)
     login.submit_identifier(email)
-    # TODO: once the password step's real DOM is confirmed, call
-    # login.submit_password(password) here and assert we actually reach the dashboard
-    # (e.g. expect the "Companies" nav link to be visible) before saving storage_state -
-    # saving state from a not-actually-logged-in page would silently break every test that
-    # depends on it.
+    login.submit_password(password)
+
+    # Confirm we actually reached the dashboard before saving storage_state - saving state
+    # from a not-actually-logged-in page would silently break every test that depends on it.
+    expect(page.get_by_text("Welcome Back,")).to_be_visible(timeout=15_000)
 
     context.storage_state(path=str(STORAGE_STATE_PATH))
     context.close()
@@ -89,11 +81,31 @@ def page(browser, authenticated_storage_state, base_url):
     context = browser.new_context(storage_state=authenticated_storage_state)
     page = context.new_page()
     yield page
-
-    # Screenshot-on-failure -> attach to Allure (per the brief's engineering requirement).
-    # `page` fixtures can't see the test outcome directly, so this relies on the
-    # `pytest_runtest_makereport` hook below stashing it on the item.
     context.close()
+
+
+# TC-WEB-006/007 depend on the company TC-WEB-004 creates (and verifies), but pytest's
+# default alphabetical-by-file order runs test_add_company_user.py/test_company_delete.py
+# BEFORE test_register_company.py - the opposite of what's needed. Force the real order.
+_TEST_ORDER = [
+    "test_tc_web_001",
+    "test_tc_web_002",
+    "test_tc_web_003",
+    "test_tc_web_004",  # creates the company and verifies it
+    "test_tc_web_005",
+    "test_tc_web_006",  # adds a Company User to it
+    "test_tc_web_007",  # deletes it - must run last
+]
+
+
+def pytest_collection_modifyitems(items):
+    def sort_key(item):
+        for position, name in enumerate(_TEST_ORDER):
+            if name in item.nodeid:
+                return position
+        return len(_TEST_ORDER)
+
+    items.sort(key=sort_key)
 
 
 @pytest.hookimpl(hookwrapper=True)

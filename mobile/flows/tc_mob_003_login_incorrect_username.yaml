@@ -1,0 +1,16 @@
+# TC-MOB-003 - Login fails with an incorrect Username. Negative - asserts the specific
+# error message, not just that login was rejected.
+appId: id.edot.ework
+---
+- launchApp:
+    clearState: true
+- runFlow:
+    file: subflows/enter_login_credentials.yaml
+    env:
+      COMPANY_ID: ${MOBILE_COMPANY_ID}
+      USERNAME: "qa.automation.unregistered.probe"
+      PASSWORD: ${MOBILE_PASSWORD}
+- runFlow:
+    file: subflows/expect_login_error.yaml
+    env:
+      MESSAGE: "Your Email, Phone Number or Username is not registered"

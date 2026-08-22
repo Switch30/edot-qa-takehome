@@ -1,11 +1,6 @@
-# Shared sub-flow: performs a login expected to SUCCEED using the default credentials (see
-# README "Known issues" — the fallback Company ID 5049209 / salesmanqaauto is the default
-# path because Company User creation for a newly-created company currently fails with a
-# confirmed HTTP 500), then asserts the dashboard is reached.
-#
-# This is used directly as the entirety of TC-MOB-001, AND as the "already logged in"
-# precondition for TC-MOB-004/005 — a single place to fix if the login flow ever changes,
-# per the brief's "login especially" reuse requirement.
+# Shared sub-flow: logs in with the given credentials and asserts the dashboard is reached.
+# Used as the entirety of TC-MOB-001, and as the "already logged in" precondition for
+# TC-MOB-005 - one place to fix if the login flow ever changes.
 appId: id.edot.ework
 ---
 - runFlow:
@@ -16,7 +11,5 @@ appId: id.edot.ework
       PASSWORD: ${MOBILE_PASSWORD}
 - assertVisible:
     text: "New Customer"
-    # Confirmed live (2026-08-21 screenshots): the dashboard's menu grid includes this
-    # tile. Chosen over the Today/This Month target-actual-gap table because it doubles as
-    # the entry point TC-MOB-004 taps next — one assertion serving as both TC-MOB-001's
-    # Tier 1 check and TC-MOB-004/005's precondition check.
+    # The dashboard's menu grid tile - doubles as TC-MOB-001's Tier 1 check and
+    # TC-MOB-005's entry point into the Create Customer flow.

@@ -1,18 +1,11 @@
 """
-Page Objects for a company's "Manage" screen: Profile Account (+ Delete), and Company User
-(+ Add Company User modal).
-
-Confirmed via live DOM inspection on 2026-08-21 against the real "QA Production" company
-(Company ID 5049209 - the brief's fallback company). Sidebar has many more tabs (User
-Group, Role & Permission, Legal, Currency, Exchange Rate, Sequence Number, Channel
-Configuration, Approval Configuration, Approval Configuration V2, Language, Accounting,
-Procurement, Synchronization) - out of scope for this suite (see
-claude/bug-findings-log.md finding #2: some of these tabs have a known, out-of-scope,
-intermittent self-closing bug) and not modeled here.
+Page Objects for a company's "Manage" screen: Profile Account (+ Delete), Legal (document
+list), and Company User (+ Add Company User modal, General Info -> Branch). The sidebar has
+several more tabs, out of scope for this suite and not modeled here.
 """
 from __future__ import annotations
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from .base_page import BasePage
 
@@ -23,32 +16,39 @@ class CompanyDetailPage(BasePage):
     def __init__(self, page: Page):
         super().__init__(page)
         self.company_name_input = page.get_by_placeholder("Input Company Name")
-        # Company ID is shown read-only next to Company Name - no placeholder (it's
-        # pre-filled), so we locate it via its preceding label text (last resort,
-        # justified: no data-testid/id/name/aria-* on this field either).
-        self.company_id_value = page.locator("label:has-text('Company ID') + input, "
-                                              "label:has-text('Company ID') ~ input").first
+        self.company_id_value = page.get_by_placeholder("Input Company ID")
+        self.email_input = page.get_by_placeholder("Input Email")
+        self.mobile_number_input = page.get_by_placeholder("Input Mobile Number")
+        self.company_address_textarea = page.get_by_placeholder("Input Company Address")
+        # `placeholder` stays "Choose Postal Code" as a DOM attribute even once a real
+        # value is set, so this locator remains valid after autofill.
+        self.postal_code_input = page.get_by_placeholder("Choose Postal Code")
         self.delete_button = page.get_by_role("button", name="Delete")
         self.save_changes_button = page.get_by_role("button", name="Save Changes")
-
         self.company_user_tab = page.get_by_text("Company User", exact=True)
+        self.legal_tab = page.get_by_text("Legal", exact=True)
 
-        # CORRECTION vs. the registration wizard: this detail page confirmed live to use
-        # the label "Zone" where the registration wizard uses "Sub District" for the same
-        # concept - a real, confirmed UI-copy inconsistency between the two screens (not
-        # yet added as a formal bug-log finding as of 2026-08-21 - flag for the user).
-        # Also confirmed live: a "Number of Employee" dropdown exists on THIS screen only
-        # (was not present anywhere in the registration wizard) - resolves the earlier
-        # open item in the Phase 1 design notes about that field's origin.
-        self.number_of_employee_combobox = page.get_by_role(
-            "combobox", name="5 - 20 Employees"
-        )  # NOTE: name will differ per company - re-locate by current text if reusing.
+    def field_combobox(self, current_value: str) -> Locator:
+        """Industry Type, Company Type, Country, Province, City, District and Sub
+        District/Zone (see below) all share the wizard's broken-accessible-name comboboxes
+        (see base_page.py) - match on current displayed text via `combobox_showing`."""
+        return self.combobox_showing(current_value)
+
+    def sub_district_combobox(self, current_value: str) -> Locator:
+        """This screen labels the same field "Zone" where the registration wizard calls it
+        "Sub District". Alias for `field_combobox` so call sites can say what they mean."""
+        return self.field_combobox(current_value)
 
     def open_company_user_tab(self) -> "CompanyUserPage":
         self.company_user_tab.click()
         tab = CompanyUserPage(self.page)
         expect(tab.add_user_button).to_be_visible()
         return tab
+
+    def open_legal_tab(self) -> None:
+        """TC-WEB-004 step 30 - the uploaded document is listed under Document List here."""
+        self.legal_tab.click()
+        expect(self.page.get_by_text("Legal Document", exact=True)).to_be_visible()
 
     def open_delete_confirmation(self) -> "DeleteCompanyModal":
         self.delete_button.click()
@@ -58,33 +58,26 @@ class CompanyDetailPage(BasePage):
 
 
 class DeleteCompanyModal(BasePage):
-    """
-    "Confirmation Delete" modal, opened from CompanyDetailPage.
-
-    Exact copy confirmed live on 2026-08-21 (do not paraphrase this in tests - assert the
-    real string):
-      Heading: "Confirmation Delete"
-      Body: "Are you agree to delete the company?\\nDeleting the company data will affect
-             other related data. You will lose all data that connected to this company in
-             this platform and your company platform. Please consider this notice before
-             you agree to delete."
-      Checkbox: "I understand & agree to delete"
-      Buttons: "Cancel", "Confirm" (Confirm stays disabled until the checkbox is checked -
-               confirmed live, matching the same disabled-until-valid pattern used
-               throughout this app).
-    """
+    """"Confirmation Delete" modal, opened from CompanyDetailPage. Confirm stays disabled
+    until the agree checkbox is checked."""
 
     def __init__(self, page: Page):
         super().__init__(page)
         self.heading = page.get_by_text("Confirmation Delete", exact=True)
-        self.agree_checkbox_name = "I understand & agree to delete"
+        # Same broken label association as the Register-Company Agree checkbox (see
+        # CreateBranchPage.agree_checkbox) - the only checkbox in this modal, so role
+        # alone is unambiguous.
+        self.agree_checkbox = page.get_by_role("checkbox")
         self.confirm_button = page.get_by_role("button", name="Confirm")
         self.cancel_button = page.get_by_role("button", name="Cancel")
 
     def confirm_delete(self) -> None:
-        self.check_checkbox(self.agree_checkbox_name)
+        self.check_checkbox_locator(self.agree_checkbox)
         expect(self.confirm_button).to_be_enabled()
         self.confirm_button.click()
+        # The delete call is async - wait it out so a caller that immediately re-navigates
+        # to the list doesn't race the backend and still see the "deleted" record.
+        self.page.wait_for_load_state("networkidle")
 
     def cancel(self) -> None:
         self.cancel_button.click()
@@ -109,40 +102,22 @@ class CompanyUserPage(BasePage):
 
 
 class AddCompanyUserModal(BasePage):
-    """
-    "Add Company User" modal - General Info tab, then Branch tab.
-
-    Confirmed live on 2026-08-21, matching claude/bug-findings-log.md finding #3 exactly:
-    General Info (Name*, Status User Active/Inactive radio - defaults to Active, Username*,
-    Employee ID, Email*, Phone*, Password*) -> "Next" -> Branch (Add Branch -> pick
-    "Headquarter MCS" -> Add) -> Submit Data.
-
-    KNOWN ISSUE this Page Object exists partly to DOCUMENT, not just automate: submitting
-    this form for a newly-created company is confirmed to fail with HTTP 500
-    (`{"status":500,"message":"error in account center","data":null}` - see
-    bug-findings-log.md finding #3). The web suite still attempts this flow for real (per
-    the brief: show the attempt is genuine, not skipped) and asserts on that specific
-    failure when run against a fresh company, then the mobile suite falls back to the
-    brief's fallback credentials. This was NOT re-tested against QA Production (an
-    established company, not a fresh one) during DOM inspection, to avoid creating a stray
-    user record in the shared environment without the user's go-ahead - see if she wants
-    that tried deliberately to help isolate whether the bug is fresh-company-specific.
-    """
+    """"Add Company User" modal - General Info tab, then Branch tab."""
 
     def __init__(self, page: Page):
         super().__init__(page)
         self.heading = page.get_by_text("Add Company User", exact=True)
         self.name_input = page.get_by_placeholder("Input Name")
+        # Status User is a custom radio pair (Active/Inactive, no accessible name on either
+        # button - same broken-label pattern as base_page.py's checkboxes) that defaults to
+        # Active; DOM order is Active then Inactive.
+        self.status_active_radio = page.get_by_role("radio").first
         self.username_input = page.get_by_placeholder("Input Username")
         self.employee_id_input = page.get_by_placeholder("Input Employee ID")
         self.email_input = page.get_by_placeholder("Input Email")
         self.phone_input = page.get_by_placeholder("Input Phone")
         self.password_input = page.get_by_placeholder("Input Password")
         self.next_button = page.get_by_role("button", name="Next")
-        # TODO: the modal's "X" close icon was seen but its accessible name was not
-        # verified during DOM inspection - locate it via a screenshot-driven selector
-        # before relying on it (e.g. page.get_by_role("button").filter(...) near the
-        # heading), rather than guessing one here.
 
     def fill_general_info(
         self, *, name: str, username: str, email: str, phone: str, password: str
@@ -152,7 +127,54 @@ class AddCompanyUserModal(BasePage):
         self.email_input.fill(email)
         self.phone_input.fill(phone)
         self.password_input.fill(password)
-        # Status User defaults to "Active" (confirmed live) - left as-is for our scenarios.
 
-    def click_next(self) -> None:
+    def click_next(self) -> "AddCompanyUserBranchStep":
         self.next_button.click()
+        branch = AddCompanyUserBranchStep(self.page)
+        expect(branch.add_branch_button).to_be_visible()
+        return branch
+
+
+class AddCompanyUserBranchStep(BasePage):
+    """Branch tab of the Add Company User modal (reached via `AddCompanyUserModal
+    .click_next`)."""
+
+    def __init__(self, page: Page):
+        super().__init__(page)
+        self.add_branch_button = page.get_by_role("button", name="Add Branch", exact=True)
+        self.submit_button = page.get_by_role("button", name="Submit Data")
+        self.back_button = page.get_by_role("button", name="Back")
+        self.submit_error_text = page.get_by_text("error in account center", exact=False)
+
+    def add_branch(self, branch_name: str) -> None:
+        self.add_branch_button.click()
+        modal = AddBranchModal(self.page)
+        expect(modal.heading).to_be_visible()
+        modal.select_branch(branch_name)
+        modal.add_button.click()
+        expect(modal.heading).not_to_be_visible()
+
+    def submit(self) -> None:
+        expect(self.submit_button).to_be_enabled()
+        self.submit_button.click()
+
+
+class AddBranchModal(BasePage):
+    """"Add Branch" modal opened from the Add Company User Branch tab."""
+
+    def __init__(self, page: Page):
+        super().__init__(page)
+        # The "Add Branch" BUTTON that opens this modal stays in the DOM while it's open, so
+        # a plain text locator for the heading is a strict-mode violation. This dialog's
+        # content pane carries `data-testid="content"` (present only while mounted), which
+        # disambiguates AND gives a clean open/closed signal.
+        self.heading = page.get_by_test_id("content").get_by_text("Add Branch", exact=True)
+        self.search_input = page.get_by_placeholder("Search")
+        self.add_button = page.get_by_role("button", name="Add", exact=True)
+        self.cancel_button = page.get_by_role("button", name="Cancel")
+
+    def select_branch(self, branch_name: str) -> None:
+        row = self.page.locator("div, li").filter(
+            has=self.page.get_by_text(branch_name, exact=False)
+        ).last
+        row.get_by_role("checkbox").click()

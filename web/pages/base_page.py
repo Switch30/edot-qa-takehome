@@ -1,32 +1,15 @@
 """
 Shared helpers for eSuite Page Objects.
 
-LOCATOR STRATEGY NOTE (read before adding a new Page Object)
---------------------------------------------------------------------------------------------
-Confirmed via live DOM inspection on 2026-08-21 (Claude in Chrome, driving the real,
-authenticated esuite.edot.id session) across the Register Company wizard, Company Detail,
-Company User and Delete-confirmation screens: this application has NO `data-testid`, `id`,
-or `name` attribute anywhere we inspected. Every field is a plain Tailwind-styled element.
-The only stable, non-visible-text attributes present are:
+Locator strategy: this app has no `data-testid`/`id`/`name` anywhere, so locators use, in
+priority order: `get_by_placeholder` (real DOM attribute) > `get_by_role(..., name=...)` for
+plain buttons/checkboxes > `get_by_role("combobox").filter(has_text=...)` for its custom
+dropdowns > `get_by_text` as a last resort.
 
-  * `placeholder` on real `<input>` text fields (e.g. "Input Company Name", "Input Email",
-    "Input Address") - a real DOM attribute, not rendered text, so we treat this as this
-    app's practical "stable attribute" tier.
-  * `role="combobox"` / `role="checkbox"` on the custom Radix-style dropdown/checkbox
-    buttons this app uses everywhere instead of native `<select>`/`<input type=checkbox>` -
-    combined with the button's accessible name (its current value/placeholder text, e.g.
-    "Choose Industry Type"), this is tier-2 "role + accessible name".
-
-So the locator priority actually achievable in this app, in order, is:
-  1. role + accessible name  (`get_by_role("combobox"/"checkbox"/"button", name=...)`)
-  2. placeholder             (`get_by_placeholder(...)`)
-  3. visible text            (`get_by_text(...)`) - last resort, used only where 1-2 don't
-     apply (e.g. a plain submit button whose only identity IS its visible label, or a
-     dropdown option item - see note in `open_combobox_option` below about option-item
-     locators being unverified/TODO).
-
-`data-testid` (the brief's tier-1 priority) was not found ANYWHERE in this app - this is
-stated once here rather than repeated as a comment on every individual locator.
+The combobox buttons carry `aria-haspopup="menu"`, which makes their computed accessible
+*name* the empty string (confirmed via `page.accessibility.snapshot()` - the visible text is
+exposed as `value`, not `name`). `get_by_role("combobox", name=...)` therefore never matches;
+`.filter(has_text=...)` on the displayed text is the working alternative.
 """
 from __future__ import annotations
 
@@ -45,33 +28,15 @@ class BasePage:
         container: Locator | Page | None = None,
     ) -> None:
         """
-        Click a `role="combobox"` button by its current accessible name (e.g.
-        "Choose Industry Type", "Choose Province", "Choose Country") and select
+        Click a combobox by its current displayed text (see module docstring) and select
         `option_text` from the list that opens.
 
-        Some comboboxes (Province, City, District, Sub District, Postal Code, Legal
-        Document type) open with an in-popup search box; others (Industry Type, Company
-        Type, Language, Country) show their full option list immediately with no search
-        box. Both cases are handled here: we type into the search box only if one actually
-        appears.
-
-        KNOWN APP BEHAVIOR to be aware of when calling this (see
-        claude/bug-findings-log.md finding #1 in the design-notes project, reproduced live
-        again during this DOM-inspection pass on 2026-08-21): Province, District and Sub
-        District require an EXACT, full-string match in the search box - a partial string
-        (e.g. "PAP" for "PAPUA") returns "No Data" even though the option is visible in the
-        unfiltered list. City accepts partial, case-insensitive matches (e.g. "jakarta
-        selatan" matches "JAKARTA SELATAN"). ALWAYS pass the option's full, exact text to
-        this helper so it works reliably for every field, including the exact-match-only
-        ones.
-
-        TODO (not yet verified): the exact role/attribute of the option items themselves
-        was not inspected - we select by their visible text (last resort, justified: no
-        data-testid/role was found on any element in this app, consistent with everything
-        else here). If this app later adds `role="option"` or similar, tighten this.
+        Province, District and Sub District require an EXACT, full-string match in the
+        search box - a partial string returns "No Data" even though the option is visible
+        in the unfiltered list. Always pass the option's full, exact text.
         """
         scope = container or self.page
-        combobox = scope.get_by_role("combobox", name=combobox_name, exact=True)
+        combobox = scope.get_by_role("combobox").filter(has_text=combobox_name)
         combobox.click()
 
         search_box = scope.get_by_placeholder("Search")
@@ -85,13 +50,30 @@ class BasePage:
         expect(option).to_be_visible()
         option.click()
 
+    def combobox_showing(self, value: str) -> Locator:
+        """A `role=combobox` currently displaying `value` as its text (see module docstring
+        on why `.filter(has_text=...)`, not `name=...`, is the working match). Used both to
+        select a combobox by its placeholder/current text (`open_combobox_option`) and,
+        after selection, to assert the new value actually stuck."""
+        return self.page.get_by_role("combobox").filter(has_text=value)
+
+    def combobox_after_label(self, label_text: str) -> Locator:
+        """The `role="combobox"` button immediately following a field's label span
+        (`<span>Label*</span><button role="combobox">`). Use this instead of
+        `combobox_showing` when the SELECTED value collides with another field's (e.g.
+        Register Company Step 1's Language and Country can both show "Indonesia")."""
+        return self.page.get_by_text(label_text, exact=False).first.locator(
+            "xpath=following-sibling::button[1]"
+        )
+
     def check_checkbox(self, label_or_name: str) -> None:
-        """
-        Check one of this app's custom `role="checkbox"` buttons (e.g. "Agree to our
-        Policy and Terms and Conditions", "I understand & agree to delete"). These are NOT
-        native `<input type="checkbox">` elements, so Playwright's `.check()` convenience
-        method does not apply - we assert-then-click instead.
-        """
+        """Check a `role="checkbox"` button by its accessible name (not a native
+        `<input type="checkbox">`, so `.check()` doesn't apply)."""
         box = self.page.get_by_role("checkbox", name=label_or_name)
-        if box.get_attribute("aria-checked") != "true":
-            box.click()
+        self.check_checkbox_locator(box)
+
+    def check_checkbox_locator(self, checkbox: Locator) -> None:
+        """Same as `check_checkbox`, for callers with their own Locator (e.g. a checkbox
+        with no accessible name, found without a name filter instead)."""
+        if checkbox.get_attribute("aria-checked") != "true":
+            checkbox.click()

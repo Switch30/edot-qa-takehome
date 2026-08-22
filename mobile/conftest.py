@@ -1,20 +1,12 @@
 """
 Shared fixtures for the Maestro-driven mobile suite.
 
-Design: the Maestro YAML flows in `mobile/flows/` are the source of truth for UI interaction
-(per the brief's "Flows are YAML" requirement). Pytest's job here is orchestration only:
-confirm the environment is actually usable (Maestro CLI + a connected device), invoke each
-flow as a subprocess, and feed the result (pass/fail + full CLI output, and optionally a
-screen recording) into the SAME Allure run the web suite writes to — pytest.ini's
-`--alluredir=allure-results` and `testpaths = web/tests mobile/tests` already point both
-suites at one results directory, per "a Pytest wrapper invokes them so web and mobile report
-into the same Allure run."
+The Maestro YAML flows in `mobile/flows/` are the source of truth for UI interaction;
+pytest's job here is orchestration only - confirm the environment is usable, invoke each
+flow as a subprocess, and feed the result into the same Allure run the web suite writes to.
 
-This cloud sandbox has neither the Maestro CLI nor an Android emulator/adb device, so the
-whole suite is designed to SKIP CLEANLY here — mirroring web/conftest.py's
-`authenticated_storage_state` skip-if-no-creds pattern — rather than fail with a confusing
-subprocess error. It is meant to be run for real on the user's own machine/CI, where both
-are available (see README.md "Setup").
+Skips cleanly (not a confusing subprocess error) when Maestro CLI or a device isn't
+available - see README.md "Setup" to run this for real.
 """
 from __future__ import annotations
 
@@ -53,10 +45,6 @@ def _device_available() -> bool:
 
 @pytest.fixture(scope="session")
 def maestro_env_ready():
-    """
-    Skips the whole mobile session cleanly when the Maestro CLI or a device isn't
-    available, instead of every test failing on a confusing subprocess/FileNotFoundError.
-    """
     if not _maestro_available():
         pytest.skip(
             "Maestro CLI not found on PATH — install it and verify with "
@@ -73,13 +61,8 @@ def maestro_env_ready():
 
 @pytest.fixture(scope="session")
 def mobile_credentials_env():
-    """
-    Login credentials as env vars for Maestro's `-e KEY=VALUE`, sourced from .env — never
-    hardcoded in a YAML flow (per the brief's engineering requirement). Falls back to the
-    brief's own documented fallback credentials if .env doesn't set them; see README.md
-    "Known issues" for why the fallback is this suite's default path (Company User creation
-    for a newly-created company currently fails with a confirmed HTTP 500).
-    """
+    """Login credentials for Maestro's `-e KEY=VALUE`, sourced from .env - falls back to
+    the brief's documented fallback credentials (see README.md "Known issues")."""
     return {
         "MOBILE_COMPANY_ID": os.environ.get("MOBILE_COMPANY_ID", "5049209"),
         "MOBILE_USERNAME": os.environ.get("MOBILE_USERNAME", "salesmanqaauto"),

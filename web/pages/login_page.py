@@ -73,6 +73,15 @@ class LoginPage(BasePage):
         expect(self.username_input).to_be_visible()
 
 
+class DashboardPage(BasePage):
+    """Landed on after a successful login ("Welcome Back," + "Companies" nav link)."""
+
+    def __init__(self, page: Page):
+        super().__init__(page)
+        self.welcome_greeting = page.get_by_text("Welcome Back,")
+        self.companies_nav_link = page.get_by_role("link", name="Companies")
+
+
 class EmailNotRegisteredModal(BasePage):
     def __init__(self, page: Page):
         super().__init__(page)

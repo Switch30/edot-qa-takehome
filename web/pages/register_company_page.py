@@ -1,7 +1,7 @@
 """Page Objects for the 3-step "Register Company" wizard (Companies -> "+ Add Company")."""
 from __future__ import annotations
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from .base_page import BasePage
 
@@ -48,6 +48,12 @@ class RegisterCompanyStep1Page(BasePage):
         self.open_combobox_option("Choose Language", language)
         self.street_address_input.fill(street_address)
 
+    def postal_code_combobox(self) -> Locator:
+        """The Postal Code field is itself a `role="combobox"` (read-only, auto-filled once
+        Sub District is chosen) - it's the last combobox on the step, since it can't be
+        found by placeholder text once populated (see `fill_address_cascade`)."""
+        return self.page.get_by_role("combobox").last
+
     def open_country_dropdown(self) -> tuple[str, list[str]]:
         """Open Country without selecting yet. Returns (text shown before opening, visible
         option texts) - the trigger stops matching `role="combobox"` the instant it opens
@@ -85,7 +91,7 @@ class RegisterCompanyStep1Page(BasePage):
 
         # Postal Code's displayed text changes once auto-filled, so it can't be found by
         # its "Choose Postal Code" placeholder text anymore - it's the last combobox.
-        postal_code_combobox = self.page.get_by_role("combobox").last
+        postal_code_combobox = self.postal_code_combobox()
         expect(postal_code_combobox).not_to_have_text("Choose Postal Code")
         return postal_code_combobox.inner_text()
 

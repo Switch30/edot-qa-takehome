@@ -92,9 +92,16 @@ appId: id.edot.ework
 # that a success screen appeared. New entries are appended at the END of the list (oldest-
 # first, not prepended), and this shared QA account already has 500+ demo customers ahead
 # of it, so this needs max scroll speed and a long timeout to actually reach the bottom.
+# `visibilityPercentage`/`centerElement` are lowered/enabled on Maestro's own suggestion
+# (printed in its failure output) - at 500+ rows a fast DOWN scroll can pass a just-rendered
+# row before it's 100% on-screen, so requiring full visibility missed real matches; this
+# was confirmed live (manual scrolling always finds the row - the app data is correct, the
+# automated scroll's detection was too strict, not the target row missing).
 - scrollUntilVisible:
     element:
       text: "${OUTLET_NAME}"
     direction: DOWN
     speed: 100
     timeout: 120000
+    visibilityPercentage: 40
+    centerElement: true

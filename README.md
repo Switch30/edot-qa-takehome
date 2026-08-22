@@ -97,14 +97,22 @@ allure open allure-report
   customer type) are deliberately NOT AI-generated - see AI_USAGE.md for why - they come
   from a small curated, confirmed-live pool instead (currently one entry per pool; a known,
   documented limitation - see AI_USAGE.md "Known limitations").
-- **3B - failure triage**: `python -m ai.triage` reads `allure-results/`, proposes a
-  verdict (`product_bug` / `environment_defect` / `script_defect` / `unknown`) for every
-  failed/broken test via a deterministic evidence-walk, and cross-checks reproducibility
-  across every recorded attempt of that test (results aren't cleared between runs, so
-  repeats accumulate). Writes `ai/triage_report.md` and prints the same report to stdout;
-  `--results-dir`/`--out` override the defaults. The AI (when `AI_API_KEY` is set) only
-  narrates the verdict already decided by the rule-based logic - it never picks or changes
-  it. See AI_USAGE.md for the exact prompts and the fingerprint table.
+- **3B - failure triage**: `python -m ai.triage` reads `allure-results/` and, for every
+  failed/broken test, walks the evidence in the exact order the brief specifies - exception
+  vs. clean assertion, locator uniqueness, precondition/prior-step success, expected-value
+  correctness, reproducibility - stopping at the first match. This is a generic walk over
+  Allure evidence, not a lookup of this project's own bugs, so it correctly triages a
+  failure it has never seen before (see "Evidence" below for a deliberately-broken-locator
+  demo). A separate, earlier-checked table covers this project's own previously
+  *independently confirmed* findings (e.g. TC-WEB-006's timeout is network-verified to be
+  masking an HTTP 500, not a bad locator). AI is only called for the one step a fixed rule
+  genuinely can't decide - whether a resolved, non-precondition assertion mismatch is a
+  product bug or a bad expectation in the test - and never overrides an earlier gate.
+  Verdict is always one of exactly `product bug` / `script/environment defect` / `flaky`
+  (plus a rare, explicit `needs review` when that one AI-assisted step has no key to work
+  with). Writes `ai/triage_report.md` and prints the same report to stdout;
+  `--results-dir`/`--out` override the defaults. See AI_USAGE.md for the exact prompts and
+  gate logic.
 
 ## Evidence
 
@@ -121,14 +129,51 @@ python -m ai.triage                          # writes + prints ai/triage_report.
 ```
 
 Latest full run (2026-08-22, both suites, against a real physical Android device):
-**9 passed, 3 failed** - the 3 failures are exactly TC-WEB-002/006/007 below, all
-already-documented product bugs, not automation defects; all 5 mobile tests (TC-MOB-001..
-005) passed, including TC-MOB-005's live customer creation with AI-generated data. The
-Allure report includes, per test: step-by-step timing, the AI-or-Faker test data actually
-used (`*-test-data-used` attachments), a failure screenshot for any web failure, and the
-raw Maestro CLI output/exit code for every mobile flow. `ai/triage_report.md` from that
-same run correctly classified all 3 failures as `product_bug` with the matching README
-reference and a Gemini-written narrative each.
+**8 passed, 4 failed**. Three failures are TC-WEB-002/006/007 below, all already-documented
+product bugs, not automation defects. The fourth, TC-MOB-005, is an honest open item, not
+papered over: its Tier 2 assertion (`scrollUntilVisible` finding the new customer at the
+bottom of a 500+-row list) is not yet reliable - confirmed live that manually scrolling
+always finds the row (so the app/data side is correct), but the automated detection missed
+it, and a retry failed even earlier, at login, suggesting some device-state flakiness
+beyond just this one step. `visibilityPercentage`/`centerElement` were tuned on Maestro's
+own suggestion (see `mobile/flows/tc_mob_005_create_customer.yaml`) but not yet re-verified
+live - see "Known issues" below. TC-MOB-001..004 passed. The Allure report includes, per
+test: step-by-step timing, the AI-or-Faker test data actually used (`*-test-data-used`
+attachments), a failure screenshot for any web failure, and the raw Maestro CLI output/exit
+code for every mobile flow.
+
+**`ai/triage_report.md` from that same run**: TC-WEB-002/007 → `product bug` (known
+findings). TC-WEB-006 → `product bug`, but NOT via the known-HTTP-500 finding this time -
+this particular run failed one step earlier (Employee ID field not holding its typed
+value), which correctly did NOT match the known finding (see `ai/triage.py`'s
+`KNOWN_FINDINGS` docstring on why that match is scoped tightly) and instead went through
+gate 4's AI-assisted judgement on its own merits. TC-MOB-005 → AI-assisted judgement varied
+between `product bug` and `script/environment defect` across repeated runs on the same kind
+of evidence - flagged as a known limitation in AI_USAGE.md, not hidden.
+
+**Deliberately-broken-locator demo** (required per the brief - "break something on purpose
+... so we can see the triage works"): `web/pages/login_page.py`'s `password_input` locator
+was temporarily pointed at a nonexistent attribute, TC-WEB-001 was run alone, and the break
+was reverted immediately after capturing this. The point is that this verdict comes from
+the generic evidence-walk (gate 1), not from any lookup of this project's own bugs - it
+would trigger identically for a locator broken anywhere else:
+
+```
+## web.tests.test_login#test_tc_web_001_login_valid
+
+- Verdict: script/environment defect
+- Reason: [exception] the locator never resolved to any element (not-found/timeout),
+  not a value mismatch
+- Reference: generic evidence-walk (no product-specific finding needed)
+- Reproducibility: single run — reproducibility not yet established
+- AI used for verdict: no (deterministic gate or known finding)
+- Evidence:
+  AssertionError: Locator expected to be visible
+  Actual value: <element(s) not found>
+  Call log:
+  LocatorAssertions.to_be_visible with timeout 5000ms
+    - waiting for locator("input[name=\"password_DELIBERATELY_BROKEN_FOR_TRIAGE_DEMO\"]")
+```
 
 ## Known issues / fallbacks (read before running)
 
@@ -140,10 +185,18 @@ reference and a Gemini-written narrative each.
   still *attempts* the real Company User creation first, to show the attempt is genuine
   rather than skipped, and documents the failure. Fallback usage is disclosed here per the
   brief's instruction.
-- **New Customer List appends new entries at the end (oldest-first), not the top**, and the
+- **New Customer List appends new entries at the end (oldest-first), not the top)**, and the
   RecyclerView only renders on-screen rows - a plain visibility check never finds an item
-  off-screen at the bottom of a long list. `scrollUntilVisible` (with a generous timeout) is
-  what makes TC-MOB-005's Tier 2 assertion reliable.
+  off-screen at the bottom of a long (500+ row) list, so TC-MOB-005's Tier 2 assertion uses
+  `scrollUntilVisible` instead. **This is still not fully reliable in practice** - confirmed
+  live (manually scrolling always finds the new entry, so the underlying data/app behavior
+  is correct; the automated detection is what's flaky) and reproduced across multiple runs
+  with different failure points, not just the scroll step itself. `visibilityPercentage`/
+  `centerElement` were tuned per Maestro's own failure-output suggestion (a fast DOWN scroll
+  over 500+ rows can pass a just-rendered row before it's counted 100% visible) but this
+  tuning has not yet been re-verified live. Logged here honestly rather than claimed fixed -
+  see `ai/triage_report.md`'s handling of this exact failure for how the triage script
+  reasons about it when it happens.
 - **Company Name has an undocumented 30-character limit enforced client-side in JS** (not
   the HTML `maxlength` attribute — `input.maxLength` reads `-1`). 30 chars fills correctly;
   31+ clears the field to empty on a fresh page load (on a field already filled once in the

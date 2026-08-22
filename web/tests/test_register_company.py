@@ -110,8 +110,7 @@ def test_tc_web_004_create_company_with_valid_data(company_list, base_url):
 
     with allure.step("Step 14: Select Sub District"):
         step1.open_combobox_option("Choose Sub District", COMPANY["sub_district"])
-        postal_code_combobox = step1.page.get_by_role("combobox").last
-        expect(postal_code_combobox).to_have_text(COMPANY["expected_postal_code"])
+        expect(step1.postal_code_combobox()).to_have_text(COMPANY["expected_postal_code"])
 
     with allure.step("Step 15: Next stays disabled while a required field is cleared"):
         step1.company_name_input.fill("")
@@ -133,9 +132,7 @@ def test_tc_web_004_create_company_with_valid_data(company_list, base_url):
         # `document_type_combobox` is filtered on its pre-selection placeholder text, so
         # re-locate by the new displayed text instead (`get_by_role` finds nothing in this
         # modal - see AddLegalDocumentModal's docstring).
-        expect(
-            modal.page.locator('[role="combobox"]').filter(has_text=LEGAL_DOCUMENT_TYPE)
-        ).to_be_visible()
+        expect(modal.combobox_showing(LEGAL_DOCUMENT_TYPE)).to_be_visible()
 
     with allure.step("Step 20: Upload a valid document"):
         modal.upload_file(str(LEGAL_DOCUMENT_FIXTURE))
@@ -143,8 +140,8 @@ def test_tc_web_004_create_company_with_valid_data(company_list, base_url):
 
     with allure.step("Step 21: Click Submit Document"):
         legal = modal.submit()
-        expect(legal.page.get_by_text(LEGAL_DOCUMENT_TYPE, exact=True)).to_be_visible()
-        expect(legal.page.get_by_text(LEGAL_DOCUMENT_FIXTURE.name, exact=True)).to_be_visible()
+        expect(legal.text(LEGAL_DOCUMENT_TYPE)).to_be_visible()
+        expect(legal.text(LEGAL_DOCUMENT_FIXTURE.name)).to_be_visible()
 
     with allure.step("Step 22: Click Next"):
         branch = legal.click_next()
@@ -165,9 +162,7 @@ def test_tc_web_004_create_company_with_valid_data(company_list, base_url):
 
     with allure.step("Step 25: Click Register"):
         branch.click_register()
-        expect(
-            company_list.page.get_by_text(COMPANY["company_name"], exact=True)
-        ).to_be_visible(timeout=15_000)
+        expect(company_list.text(COMPANY["company_name"])).to_be_visible(timeout=15_000)
 
     with allure.step("Step 26-28: Open Companies, locate, and open the created company"):
         company_list.goto(base_url)
@@ -190,8 +185,8 @@ def test_tc_web_004_create_company_with_valid_data(company_list, base_url):
 
     with allure.step("Step 30: The uploaded document is listed in the Legal section"):
         detail.open_legal_tab()
-        expect(detail.page.get_by_text(LEGAL_DOCUMENT_TYPE, exact=True)).to_be_visible()
-        expect(detail.page.get_by_text(LEGAL_DOCUMENT_FIXTURE.name, exact=True)).to_be_visible()
+        expect(detail.text(LEGAL_DOCUMENT_TYPE)).to_be_visible()
+        expect(detail.text(LEGAL_DOCUMENT_FIXTURE.name)).to_be_visible()
 
 
 @pytest.mark.negative

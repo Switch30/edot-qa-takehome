@@ -57,6 +57,12 @@ class BasePage:
         after selection, to assert the new value actually stuck."""
         return self.page.get_by_role("combobox").filter(has_text=value)
 
+    def text(self, value: str, *, exact: bool = True) -> Locator:
+        """A plain text locator - last resort per this module's locator strategy, used for
+        simple presence checks (a listed document name, a company card's name) that don't
+        need a role/placeholder."""
+        return self.page.get_by_text(value, exact=exact)
+
     def combobox_after_label(self, label_text: str) -> Locator:
         """The `role="combobox"` button immediately following a field's label span
         (`<span>Label*</span><button role="combobox">`). Use this instead of

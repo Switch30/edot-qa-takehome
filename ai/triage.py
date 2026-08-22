@@ -4,26 +4,40 @@ Phase 3B - AI-assisted failure triage.
 Reads every `*-result.json` in an Allure results directory (default `allure-results/`,
 which this repo's `pytest.ini` writes to and does NOT clear between runs - so multiple
 attempts of the same test can coexist there, and reproducibility across them is a real
-signal, not just a single data point) and, for every failed/broken test, proposes a
-verdict:
+signal) and, for every failed/broken test, walks the evidence in the order the brief
+specifies and stops at the first match:
 
-  - product_bug         - matches a documented, confirmed-live app defect (see README's
-                           "Known issues"), or clearly the app's own response independent
-                           of anything this suite controls.
-  - environment_defect   - infra/tooling/device issue (Maestro install permission, no
-                           device attached, ...), not a defect in the app OR the test code.
-  - script_defect        - looks like a problem in the test/flow itself (stale/incorrect
-                           locator) rather than the app or the environment.
-  - unknown              - no fingerprint matched; needs a human look, optionally with an
-                           AI-written narrative hypothesis attached.
+  1. Exception (element not found, timeout) or a clean failed assertion? An exception is
+     almost always script/environment, not a bug.
+  2. Did the locator resolve to the intended, UNIQUE element?
+  3. Did every step before the assertion succeed, and were preconditions met?
+  4. Was the expected value itself correct, i.e. is the mismatch a genuine product
+     behavior difference rather than a bad expectation in the test?
+  5. Does it reproduce consistently, or only sometimes? Intermittent means flaky.
 
-The verdict is ALWAYS produced by the deterministic evidence-walk below, never by the AI -
-see AI_USAGE.md "What AI was deliberately not allowed to do". When AI_API_KEY is
-configured, the AI is asked only to WRITE UP a short narrative for a human reviewer on top
-of the verdict/evidence already decided - that narrative is clearly labeled and never
-treated as authoritative, and its absence (no key, or the call fails) never blocks the
-report. This script is read-only: it never modifies test files, expected values, or Allure
-results, and never files/closes anything - it only writes a report for a human to act on.
+Verdict is always one of exactly three values: "script/environment defect", "product bug",
+or "flaky" - matching the brief's spec (a rare fourth outcome, "needs review", is used only
+when step 4 can't be resolved deterministically AND no AI is available to help judge it;
+see `_ai_judge` below).
+
+Steps 1-3 are pure evidence-walk logic - they generalize to ANY failure, including one a
+reviewer introduces later (e.g. "point a locator at the wrong element"), not just the bugs
+already known to this codebase. `KNOWN_FINDINGS` is a SEPARATE, earlier-checked table of
+this project's own previously-investigated defects, used only when we have INDEPENDENT
+confirmation beyond what Allure's evidence alone shows (e.g. TC-WEB-006's failure looks
+exactly like a step-1 "element not found" timeout, but network capture during
+investigation showed it's actually masking a real HTTP 500 - see README "Known issues").
+Everything not in that table goes through the plain generic walk, unmodified.
+
+Step 4, when the generic walk reaches it, is genuinely ambiguous from evidence alone for a
+failure this codebase has never seen before - that's the one place an AI call is used to
+help PROPOSE the verdict (not just narrate one already decided), same as any human triager
+would use judgement here. AI is never involved in steps 1-3: those are decided by evidence
+that's mechanically checkable, so there's nothing to be "unavailable" - only step 4 has a
+graceful "needs review" fallback when there's no API key.
+
+This script is read-only: it never modifies test files, expected values, or Allure results,
+and never files/closes anything - it only writes a report for a human to act on.
 
 Usage: python -m ai.triage [--results-dir allure-results] [--out ai/triage_report.md]
 """
@@ -33,14 +47,22 @@ import argparse
 import glob
 import json
 import os
+import re
 from collections import defaultdict
-from dataclasses import dataclass
-from typing import Callable, Optional
+from dataclasses import dataclass, field
+from typing import Callable, Literal, Optional
+
+from pydantic import BaseModel, ValidationError
 
 from ai.client import get_client
 
 DEFAULT_RESULTS_DIR = "allure-results"
 DEFAULT_OUT = "ai/triage_report.md"
+
+VERDICT_SCRIPT_ENV = "script/environment defect"
+VERDICT_PRODUCT_BUG = "product bug"
+VERDICT_FLAKY = "flaky"
+VERDICT_NEEDS_REVIEW = "needs review"
 
 
 def _has(haystack: str, *needles: str) -> bool:
@@ -48,97 +70,7 @@ def _has(haystack: str, *needles: str) -> bool:
     return all(n.lower() in haystack for n in needles)
 
 
-@dataclass
-class Fingerprint:
-    match: Callable[[str, str], bool]
-    verdict: str
-    label: str
-    reference: str
-
-
-# Checked in order against `name` (test name) + `evidence` (message + trace + any text
-# attachment content) - first match wins. Kept anchored to CONFIRMED findings in this
-# repo's README, not speculation - an unmatched failure falls through to "unknown" rather
-# than guess.
-FINGERPRINTS: list[Fingerprint] = [
-    Fingerprint(
-        match=lambda name, text: "test_tc_web_002" in name and _has(text, "incorrect password"),
-        verdict="product_bug",
-        label="Wrong-password banner leaks an internal trace hash",
-        reference="README 'Known issues' - the banner shows a 32-hex-char trace id after "
-        "'Incorrect password', confirmed live 2026-08-22. This test is meant to stay red "
-        "until the app stops showing it.",
-    ),
-    Fingerprint(
-        match=lambda name, text: "test_tc_web_007" in name and _has(text, "not to be visible"),
-        verdict="product_bug",
-        label="Deleted company's card keeps rendering in the list",
-        reference="README 'Known issues' - the DELETE succeeds server-side (the list's own "
-        "GET response no longer contains the record) while the frontend keeps the stale "
-        "card. This test is meant to stay red.",
-    ),
-    Fingerprint(
-        # Playwright's own timeout message never contains "500" - it only sees the missing
-        # "success" toast, not the network response body behind it (see
-        # web/tests/test_add_company_user.py's Step 12) - so this also matches on that
-        # specific symptom, not just the literal status code.
-        match=lambda name, text: "test_tc_web_006" in name
-        and (_has(text, "500") or _has(text, "get_by_text(\"success\"")),
-        verdict="product_bug",
-        label="Company User creation fails with HTTP 500",
-        reference="README 'Known issues' - 'error in account center' from POST "
-        "/api/v1/company/user, reconfirmed live 2026-08-22. Surfaces in Playwright only as "
-        "a timeout waiting for the post-submit 'success' toast, since the assertion never "
-        "sees the network response body.",
-    ),
-    Fingerprint(
-        match=lambda name, text: _has(text, "install_failed_user_restricted"),
-        verdict="environment_defect",
-        label="MIUI blocked Maestro's on-device helper app install",
-        reference="README 'Setup' - MIUI/Xiaomi devices need Developer Options -> "
-        "'Install via USB' enabled, plus approving a per-run on-device dialog.",
-    ),
-    Fingerprint(
-        match=lambda name, text: _has(text, "no devices") or _has(text, "device offline"),
-        verdict="environment_defect",
-        label="No Android device/emulator visible to Maestro",
-        reference="README 'Setup' - connect a device/emulator visible to `adb devices` "
-        "before running the mobile suite.",
-    ),
-    Fingerprint(
-        match=lambda name, text: _has(text, "unknown property"),
-        verdict="script_defect",
-        label="Maestro flow uses a property the installed Maestro CLI doesn't recognize",
-        reference="The flow YAML references a property (e.g. a `timeout:` on a step) that "
-        "this machine's `maestro --version` rejects at parse time - a flow/tooling-version "
-        "mismatch, not an app defect. Check the property against the installed Maestro's "
-        "supported syntax and either remove it or pin/upgrade the CLI.",
-    ),
-    Fingerprint(
-        match=lambda name, text: name.startswith("test_tc_mob") and _has(text, "maestro"),
-        verdict="environment_defect",
-        label="Maestro flow failed without a more specific fingerprint",
-        reference="See the attached maestro-output-*.txt for the raw CLI output - most "
-        "commonly a device/app-state issue (app not installed/logged out, stale UI state "
-        "left over from a previous run). Re-run against a freshly reset device before "
-        "treating this as a product bug.",
-    ),
-    Fingerprint(
-        match=lambda name, text: _has(text, "timeouterror") or _has(text, "waiting for"),
-        verdict="script_defect",
-        label="Locator timed out waiting for an element",
-        reference="Likely a stale/incorrect selector, or a real UI change - compare "
-        "against the relevant web/pages/*.py locator and confirm live before assuming "
-        "this is a product bug.",
-    ),
-]
-
-
-def _classify(name: str, evidence_text: str) -> Optional[Fingerprint]:
-    for fp in FINGERPRINTS:
-        if fp.match(name, evidence_text):
-            return fp
-    return None
+# --- Data model --------------------------------------------------------------------------
 
 
 @dataclass
@@ -151,6 +83,26 @@ class ResultRecord:
     start: int
     history_id: str
     attachment_text: str
+    steps: list[dict] = field(default_factory=list)
+
+    @property
+    def platform(self) -> str:
+        return "mobile" if self.name.startswith("test_tc_mob") else "web"
+
+    @property
+    def evidence_text(self) -> str:
+        return "\n".join([self.message, self.trace, self.attachment_text])
+
+    @property
+    def concise_evidence(self) -> str:
+        """Message + attachment text only - NOT `trace`. Playwright's own concise failure
+        summary (including its full call log) lives entirely in `message`; `trace` is
+        pytest's Python-level traceback, which quotes surrounding TEST SOURCE CODE - a
+        recipe for false-positive substring matches (e.g. a docstring or an unrelated
+        `expect(...)` call elsewhere in the same test function mentioning a keyword we're
+        pattern-matching for). KNOWN_FINDINGS and gates 1-2 use this narrower, more
+        reliable scope; only the AI judgement in gate 4 gets the wider `evidence_text`."""
+        return "\n".join([self.message, self.attachment_text])
 
 
 def _read_attachment_text(results_dir: str, attachments: list[dict]) -> str:
@@ -186,50 +138,230 @@ def _load_results(results_dir: str) -> list[ResultRecord]:
                 start=d.get("start", 0),
                 history_id=d.get("historyId") or d.get("fullName") or d.get("name", ""),
                 attachment_text=_read_attachment_text(results_dir, d.get("attachments") or []),
+                steps=d.get("steps") or [],
             )
         )
     return records
 
 
-_AI_NARRATION_PROMPT = """\
-You are writing a short, human-readable narrative for a QA triage report. A deterministic \
-rule-based system has ALREADY decided the verdict below - do not change it, do not propose \
-a different verdict, do not speculate beyond the evidence given. In 2-4 plain sentences, \
-explain what the evidence shows and why it's consistent with this verdict. If the evidence \
-is genuinely ambiguous, say so plainly instead of inventing certainty.
+# --- Known, independently-confirmed findings (checked BEFORE the generic walk) -----------
+
+
+@dataclass
+class KnownFinding:
+    match: Callable[[str, str], bool]
+    label: str
+    reference: str
+
+
+KNOWN_FINDINGS: list[KnownFinding] = [
+    KnownFinding(
+        match=lambda name, text: "test_tc_web_002" in name and _has(text, "incorrect password"),
+        label="Wrong-password banner leaks an internal trace hash",
+        reference="README 'Known issues' - the banner shows a 32-hex-char trace id after "
+        "'Incorrect password', confirmed live by reading the real DOM. This test is meant "
+        "to stay red until the app stops showing it.",
+    ),
+    KnownFinding(
+        match=lambda name, text: "test_tc_web_007" in name and _has(text, "not to be visible"),
+        label="Deleted company's card keeps rendering in the list",
+        reference="README 'Known issues' - independently confirmed via network capture: on "
+        "the same page load where the stale card is still visible, the raw GET "
+        "/api/v1/company response the page itself fetched no longer contains the deleted "
+        "record. Looks like a plain assertion mismatch, but it's a frontend rendering bug.",
+    ),
+    KnownFinding(
+        match=lambda name, text: "test_tc_web_006" in name and _has(text, "get_by_text(\"success\""),
+        label="Company User creation fails with HTTP 500",
+        reference="README 'Known issues' - independently confirmed via the network response "
+        "('error in account center' from POST /api/v1/company/user). Surfaces in Playwright "
+        "only as a timeout waiting for the post-submit 'success' toast (looks like Gate 1's "
+        "generic 'element not found' pattern), since the assertion never sees the response "
+        "body - promoted to product bug here specifically because of that independent "
+        "network confirmation, not because a timeout is normally trusted as a real bug. Note "
+        "this only matches THIS specific symptom (the missing success toast on Step 12) - a "
+        "different failure elsewhere in the same test (e.g. an earlier field not holding "
+        "its value) correctly falls through to the generic walk instead, since it may be an "
+        "unrelated, not-yet-investigated issue.",
+    ),
+]
+
+
+def _match_known_finding(record: ResultRecord) -> Optional[KnownFinding]:
+    for kf in KNOWN_FINDINGS:
+        if kf.match(record.name, record.concise_evidence):
+            return kf
+    return None
+
+
+# --- Generic evidence-walk (applies to ANY failure, known or not) ------------------------
+
+_MOBILE_INFRA_PATTERNS = [
+    ("install_failed_user_restricted", "MIUI blocked Maestro's on-device helper app install - "
+     "see README 'Setup' (Developer Options -> 'Install via USB')."),
+    ("unknown property", "the flow YAML uses a property the installed Maestro CLI doesn't "
+     "recognize - a flow/tooling-version mismatch, not an app defect."),
+    ("no devices", "no Android device/emulator visible to Maestro."),
+    ("device offline", "the Android device/emulator was offline."),
+]
+
+
+def _gate_exception(record: ResultRecord) -> Optional[str]:
+    """Gate 1: exception vs a clean, resolved assertion mismatch."""
+    if record.status == "broken":
+        return "the test raised an unhandled exception (Allure status=broken) rather than a clean assertion failure"
+
+    text = record.concise_evidence
+    if record.platform == "mobile":
+        for pattern, reason in _MOBILE_INFRA_PATTERNS:
+            if pattern in text.lower():
+                return reason
+
+    if "<element(s) not found>" in text:
+        return "the locator never resolved to any element (not-found/timeout), not a value mismatch"
+    if "waiting for" in text.lower() and "locator resolved to" not in text.lower():
+        return "timed out waiting for the element - it never resolved, so there's no actual value to compare"
+    return None
+
+
+def _gate_ambiguous_locator(record: ResultRecord) -> Optional[str]:
+    """Gate 2: did the locator resolve to a single, intended element?"""
+    text = record.concise_evidence
+    if "strict mode violation" in text.lower():
+        return "the locator matched more than one element (Playwright strict-mode violation) - not unique"
+    return None
+
+
+def _gate_precondition(record: ResultRecord) -> Optional[str]:
+    """Gate 3: did every step before the assertion succeed / were preconditions met?"""
+    failing_steps = [s for s in record.steps if s.get("status") not in (None, "passed")]
+    if failing_steps and "precondition" in failing_steps[0].get("name", "").lower():
+        return f"the failing step itself is a precondition/setup step ({failing_steps[0]['name']!r}), not the behavior under test"
+    return None
+
+
+class _Judgement(BaseModel):
+    verdict: Literal["product bug", "script/environment defect"]
+    reasoning: str
+
+
+_JUDGEMENT_PROMPT = """\
+You are helping triage a failing automated test. Deterministic checks already ruled out: a \
+raw exception/timeout, a non-unique/ambiguous locator, and a failed precondition step - \
+none of those apply here, so the locator resolved to a real element and the assertion \
+compared a real, observed value against the test's expected value, and they differ.
+
+Decide: is this most likely a PRODUCT BUG (the app's real behavior differs from what a \
+reasonable test would expect) or a SCRIPT/ENVIRONMENT DEFECT (the test's own expected \
+value looks wrong, stale, or environment-specific)? Do not guess wildly - if the evidence \
+genuinely doesn't distinguish the two, say so in your reasoning and pick the more likely \
+option, briefly explaining the uncertainty.
 
 Test: {name}
-Verdict (already decided - do not change it): {verdict}
 Evidence:
 {evidence}
+
+Respond with ONLY a JSON object, no prose, no markdown fences:
+{{"verdict": "product bug" or "script/environment defect", "reasoning": "<1-2 sentences>"}}
 """
 
 
-def _ai_narrate(full_name: str, verdict: str, evidence: str) -> Optional[str]:
+def _ai_judge(record: ResultRecord) -> Optional[_Judgement]:
     try:
         client = get_client()
     except Exception:
         return None
     if client is None:
         return None
-    try:
-        return client.complete(
-            _AI_NARRATION_PROMPT.format(name=full_name, verdict=verdict, evidence=evidence)
-        ).strip()
-    except Exception as exc:
-        return f"(AI narration unavailable: {exc})"
+
+    evidence = record.evidence_text.strip()
+    if len(evidence) > 1500:
+        evidence = evidence[:1500] + "\n... (truncated)"
+    prompt = _JUDGEMENT_PROMPT.format(name=record.full_name, evidence=evidence)
+
+    for attempt in range(2):
+        try:
+            raw = client.complete(prompt).strip()
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+            return _Judgement.model_validate(json.loads(raw))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            prompt = (
+                f"{prompt}\n\nYour previous response failed validation: {exc}\n"
+                "Return a corrected JSON object only."
+            )
+        except Exception:
+            return None
+    return None
 
 
-def _reproducibility(group: list[ResultRecord]) -> str:
+def _reproducibility(group: list[ResultRecord]) -> tuple[str, bool]:
+    """Returns (description, inconsistent). `inconsistent` is True only when we've SEEN
+    both a pass-like and fail-like outcome across recorded attempts - the brief's own
+    wording ('does it reproduce consistently, or only sometimes') requires having actually
+    observed both, not just a single unconfirmed data point."""
     if len(group) == 1:
-        return "single run — reproducibility not yet established"
+        return "single run — reproducibility not yet established", False
     statuses = {r.status for r in group}
     if len(statuses) == 1:
-        return f"reproducible — failed identically in all {len(group)} recorded attempts"
+        return f"reproducible — failed identically in all {len(group)} recorded attempts", False
     return (
         f"inconsistent across {len(group)} recorded attempts "
-        f"({', '.join(sorted(statuses))}) — looks flaky, needs a closer look"
+        f"({', '.join(sorted(statuses))}) — intermittent, looks flaky",
+        True,
     )
+
+
+def triage_one(record: ResultRecord, group: list[ResultRecord]) -> dict:
+    repro_desc, repro_inconsistent = _reproducibility(group)
+
+    kf = _match_known_finding(record)
+    if kf is not None:
+        verdict = VERDICT_FLAKY if repro_inconsistent else VERDICT_PRODUCT_BUG
+        return {
+            "verdict": verdict,
+            "reason": f"known, independently-confirmed finding: {kf.label}",
+            "reference": kf.reference,
+            "reproducibility": repro_desc,
+            "ai_used": False,
+        }
+
+    for gate_name, gate in (
+        ("exception", _gate_exception),
+        ("locator uniqueness", _gate_ambiguous_locator),
+        ("precondition", _gate_precondition),
+    ):
+        reason = gate(record)
+        if reason:
+            return {
+                "verdict": VERDICT_SCRIPT_ENV,
+                "reason": f"[{gate_name}] {reason}",
+                "reference": "generic evidence-walk (no product-specific finding needed)",
+                "reproducibility": repro_desc,
+                "ai_used": False,
+            }
+
+    judgement = _ai_judge(record)
+    if judgement is None:
+        return {
+            "verdict": VERDICT_NEEDS_REVIEW,
+            "reason": "passed the exception/locator/precondition gates (a real, resolved "
+            "assertion mismatch), but no AI is configured to judge whether the expected "
+            "value itself is correct - needs a human look",
+            "reference": "set AI_API_KEY to let this be judged automatically",
+            "reproducibility": repro_desc,
+            "ai_used": False,
+        }
+
+    verdict = judgement.verdict
+    if verdict == VERDICT_PRODUCT_BUG and repro_inconsistent:
+        verdict = VERDICT_FLAKY
+    return {
+        "verdict": verdict,
+        "reason": judgement.reasoning,
+        "reference": "AI-assisted judgement (Gemini) over evidence that passed all deterministic gates",
+        "reproducibility": repro_desc,
+        "ai_used": True,
+    }
 
 
 def run_triage(results_dir: str = DEFAULT_RESULTS_DIR) -> str:
@@ -252,12 +384,7 @@ def run_triage(results_dir: str = DEFAULT_RESULTS_DIR) -> str:
     for _, group in sorted(by_history.items(), key=lambda kv: kv[1][0].full_name):
         group = sorted(group, key=lambda r: r.start)
         latest = group[-1]
-        evidence_text = "\n".join([latest.message, latest.trace, latest.attachment_text])
-
-        fp = _classify(latest.name, evidence_text)
-        verdict = fp.verdict if fp else "unknown"
-        label = fp.label if fp else "No matching fingerprint"
-        reference = fp.reference if fp else "Needs manual review — see evidence below."
+        result = triage_one(latest, group)
 
         evidence_snippet = (latest.message or latest.trace or "(no message/trace)").strip()
         if len(evidence_snippet) > 1200:
@@ -265,20 +392,18 @@ def run_triage(results_dir: str = DEFAULT_RESULTS_DIR) -> str:
 
         lines.append(f"## {latest.full_name}")
         lines.append("")
-        lines.append(f"- **Verdict**: `{verdict}` — {label}")
-        lines.append(f"- **Reference**: {reference}")
-        lines.append(f"- **Reproducibility**: {_reproducibility(group)}")
+        lines.append(f"- **Verdict**: `{result['verdict']}`")
+        lines.append(f"- **Reason**: {result['reason']}")
+        lines.append(f"- **Reference**: {result['reference']}")
+        lines.append(f"- **Reproducibility**: {result['reproducibility']}")
+        lines.append(
+            f"- **AI used for verdict**: {'yes (step 4 judgement)' if result['ai_used'] else 'no (deterministic gate or known finding)'}"
+        )
         lines.append("- **Evidence**:")
         lines.append("  ```")
         for line in evidence_snippet.splitlines():
             lines.append(f"  {line}")
         lines.append("  ```")
-
-        narration = _ai_narrate(latest.full_name, verdict, evidence_snippet)
-        if narration:
-            lines.append("")
-            lines.append(f"- **AI-written narrative (non-authoritative)**: {narration}")
-
         lines.append("")
 
     return "\n".join(lines)

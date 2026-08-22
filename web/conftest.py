@@ -59,7 +59,7 @@ def authenticated_storage_state(playwright_instance, browser, base_url):
 
     from playwright.sync_api import expect
 
-    from web.pages.login_page import SignInMethodPage
+    from web.pages.login_page import DashboardPage, SignInMethodPage
 
     context = browser.new_context()
     page = context.new_page()
@@ -69,7 +69,7 @@ def authenticated_storage_state(playwright_instance, browser, base_url):
 
     # Confirm we actually reached the dashboard before saving storage_state - saving state
     # from a not-actually-logged-in page would silently break every test that depends on it.
-    expect(page.get_by_text("Welcome Back,")).to_be_visible(timeout=15_000)
+    expect(DashboardPage(page).welcome_greeting).to_be_visible(timeout=15_000)
 
     context.storage_state(path=str(STORAGE_STATE_PATH))
     context.close()

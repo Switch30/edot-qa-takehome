@@ -13,7 +13,7 @@ import allure
 import pytest
 from playwright.sync_api import expect
 
-from web.pages.login_page import SignInMethodPage
+from web.pages.login_page import DashboardPage, SignInMethodPage
 
 
 @pytest.fixture
@@ -42,8 +42,9 @@ def test_tc_web_001_login_valid(fresh_page, base_url):
         login.submit_password(password)
 
     with allure.step("Step 5: Check the dashboard"):
-        expect(fresh_page.get_by_text("Welcome Back,")).to_be_visible()
-        expect(fresh_page.get_by_role("link", name="Companies")).to_be_visible()
+        dashboard = DashboardPage(fresh_page)
+        expect(dashboard.welcome_greeting).to_be_visible()
+        expect(dashboard.companies_nav_link).to_be_visible()
 
 
 @pytest.mark.negative

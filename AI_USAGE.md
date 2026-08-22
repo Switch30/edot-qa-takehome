@@ -5,12 +5,12 @@
 Provider is Gemini (`AI_PROVIDER=gemini`), model `gemini-3.6-flash` by default - the only
 provider this project actually has a subscription for, so it's the only one wired up (see
 `ai/client.py`'s `_PROVIDERS`; `AI_MODEL` in `.env` overrides the default when set). Both
-AI-touching jobs in this repo - generating a handful of structured JSON fields (3A) and
-writing a 2-4 sentence narrative on top of an already-decided verdict (3B) - are short,
+AI-touching jobs in this repo - generating a handful of structured JSON fields (3A) and a
+narrow, well-scoped judgement call between two labels with a short reasoning string (3B
+step 4, reached only when deterministic checks can't decide) - are short,
 low-ambiguity, high-volume-relative-to-value tasks: they need to reliably return
-well-formed JSON / a short grounded paragraph, fast and cheap, since 3A's generator runs on
-every collection of the web/mobile test modules - not the deepest reasoning a frontier
-model can do. `AI_PROVIDER`/`AI_MODEL` are read from `.env` at call time (see
+well-formed JSON, fast and cheap, since 3A's generator runs on every collection of the
+web/mobile test modules - not the deepest reasoning a frontier model can do. `AI_PROVIDER`/`AI_MODEL` are read from `.env` at call time (see
 `ai/client.py::get_client()`); the client sits behind an `AIClient` interface, so
 `ai/data_generator.py`/`ai/triage.py` never touch a provider SDK directly - adding another
 provider later means one more `AIClient` subclass and a `_PROVIDERS` entry, nothing else.
@@ -43,15 +43,25 @@ the run over a `.env` misconfiguration.
   both consume this, and both attach the data actually used - AI or Faker - to Allure via
   the `source:` line on the `*-test-data-used` attachment.
 - **After the run (Phase 3B)**: `ai/triage.py` reads every `*-result.json` under
-  `allure-results/` and, for each failed/broken test, runs a deterministic evidence-walk
-  (fingerprint-matching the exception/message/attachment text, see `FINGERPRINTS` in that
-  file) to propose one of `product_bug` / `environment_defect` / `script_defect` /
-  `unknown`, plus a reproducibility read across every recorded attempt of that test (Allure
-  results aren't cleared between runs here, so repeats are a real signal). If `AI_API_KEY`
-  is set, the AI is asked only to write 2-4 plain sentences narrating the
-  already-decided verdict for a human reviewer - never to pick or change the verdict
-  itself. Run it with `python -m ai.triage` (writes `ai/triage_report.md` and prints to
-  stdout; `--results-dir` / `--out` override the defaults).
+  `allure-results/` and, for each failed/broken test, walks the evidence in the order the
+  brief specifies, stopping at the first match: (1) is this a raw exception/never-resolved
+  locator rather than a clean assertion? (2) did the locator resolve to a single, unique
+  element? (3) did the failing step's own precondition/setup succeed? (4) is the mismatch a
+  genuine product behavior difference, or does the test's own expected value look wrong?
+  (5) does it reproduce consistently or only sometimes? Steps 1-3 are pure evidence checks
+  (Allure step/exception/locator text) - no AI involved, and they generalize to a failure
+  this codebase has never seen (see README "Evidence" for a captured run where a locator
+  was deliberately broken and the walk correctly verdicted it `script/environment defect`
+  with zero product-specific logic). `KNOWN_FINDINGS` is checked *before* the walk,
+  but only for this project's own previously-investigated defects where there's evidence
+  beyond Allure alone (e.g. TC-WEB-006's timeout is independently confirmed via network
+  capture to be masking an HTTP 500, not a bad locator - see `ai/triage.py`'s module
+  docstring). Step 4, reached only for a genuine, resolved assertion mismatch that isn't a
+  known finding, is where the AI is actually asked to help PROPOSE the verdict (product bug
+  vs script/environment defect) - the one place in this whole repo an AI call influences a
+  verdict rather than just narrating one, because that's the one step a fixed rule can't
+  decide from evidence alone. Run it with `python -m ai.triage` (writes `ai/triage_report.md`
+  and prints to stdout; `--results-dir` / `--out` override the defaults).
 
 ## Exact prompts sent
 
@@ -81,19 +91,31 @@ appended and "Return a corrected JSON object only." (see `_generate_via_ai`).
 mechanism, requesting `outlet_name`, `contact_person`, `email_local`, `phone_local`,
 `street_address`, `ktp_number` (16 digits) for a fictional retail outlet/contact.
 
-**3B - triage narration** (`ai/triage.py::_AI_NARRATION_PROMPT`):
+**3B - step 4 judgement** (`ai/triage.py::_JUDGEMENT_PROMPT`, only reached for a failure
+that is NOT a known finding and has already passed the deterministic exception/locator/
+precondition gates - i.e. a genuine, resolved assertion mismatch with no established root
+cause):
 ```
-You are writing a short, human-readable narrative for a QA triage report. A deterministic
-rule-based system has ALREADY decided the verdict below - do not change it, do not propose
-a different verdict, do not speculate beyond the evidence given. In 2-4 plain sentences,
-explain what the evidence shows and why it's consistent with this verdict. If the evidence
-is genuinely ambiguous, say so plainly instead of inventing certainty.
+You are helping triage a failing automated test. Deterministic checks already ruled out: a
+raw exception/timeout, a non-unique/ambiguous locator, and a failed precondition step -
+none of those apply here, so the locator resolved to a real element and the assertion
+compared a real, observed value against the test's expected value, and they differ.
+
+Decide: is this most likely a PRODUCT BUG (the app's real behavior differs from what a
+reasonable test would expect) or a SCRIPT/ENVIRONMENT DEFECT (the test's own expected
+value looks wrong, stale, or environment-specific)? Do not guess wildly - if the evidence
+genuinely doesn't distinguish the two, say so in your reasoning and pick the more likely
+option, briefly explaining the uncertainty.
 
 Test: {name}
-Verdict (already decided - do not change it): {verdict}
 Evidence:
 {evidence}
+
+Respond with ONLY a JSON object, no prose, no markdown fences:
+{"verdict": "product bug" or "script/environment defect", "reasoning": "<1-2 sentences>"}
 ```
+On invalid JSON/schema failure, the retry re-sends this prompt with the validation error
+appended, same pattern as 3A.
 
 ## What happens when the AI is unavailable or returns something invalid
 
@@ -103,11 +125,13 @@ Evidence:
   hand-constrained to satisfy the exact same Pydantic models - the suite runs fully offline
   and in CI either way. Which path produced a given run's data (`"ai"` or `"faker"`) is
   attached to Allure alongside the data itself, never silent.
-- **3B (triage)**: if `AI_API_KEY` is unset or the call raises, `_ai_narrate` returns `None`
-  (or a `"(AI narration unavailable: ...)"` string on a call that started but failed) and
-  the report is written and printed with the deterministic verdict/evidence/reproducibility
-  sections intact - the narration line is simply omitted, it never blocks or replaces the
-  report.
+- **3B (triage)**: steps 1-3 of the evidence-walk (exception, locator uniqueness,
+  precondition) and the `KNOWN_FINDINGS` check never call AI at all, so they're unaffected.
+  If a failure reaches step 4 and `AI_API_KEY` is unset, the call raises, or the response
+  fails schema validation after one retry, `_ai_judge` returns `None` and the verdict is
+  `needs review` - an explicit "insufficient automated evidence, a human should look at
+  this" outcome rather than a guess. The report is written either way; it just has one more
+  `needs review` entry instead of a `product bug`/`script/environment defect` call.
 
 ## What AI was deliberately not allowed to do, and why
 
@@ -115,10 +139,12 @@ Evidence:
   never changes an expected value to match an actual result. A failing test stays failing -
   `ai/triage.py` is read-only over Allure results and test source, with no code path that
   writes back to either.
-- In 3B, the AI never determines the verdict - `_classify()`'s deterministic fingerprint
-  table does, before the AI is ever called. The AI's only job is narrating a verdict that's
-  already fixed; the prompt says so explicitly, and the report labels its output
-  "non-authoritative."
+- In 3B, the AI is never allowed to override a verdict the evidence-walk or a known finding
+  already reached - it's only ever called for the residual case where those pass a failure
+  through undecided (see "Where AI runs"). Even there it's proposing, not deciding: the
+  brief itself says "the triage verdict is a proposal for a human" - true of every verdict
+  this script emits, deterministic or AI-assisted alike. It never auto-files, auto-retries,
+  or auto-closes anything.
 - In 3A, dropdown-constrained fields (location cascade, industry/company/channel/customer
   type) are never left to the AI to invent - see "Where AI runs" above. This isn't a
   guardrail against the AI behaving badly, it's a recognition that this is information the
@@ -139,3 +165,12 @@ Evidence:
   can be appended later without touching `ai/data_generator.py`; adding one requires
   actually walking the cascade live (web or `maestro hierarchy`) first, per this repo's
   "confirmed live, not guessed" standard - see README.
+- 3B's step-4 AI judgement is not perfectly deterministic - the same evidence can get
+  `product bug` on one run and `script/environment defect` on another (observed live with
+  TC-MOB-005's scroll-timeout failure, a genuinely ambiguous case: it could be a real
+  product issue or a scroll-timing flake in a 500+-row list). This is an inherent property
+  of asking an LLM to judge rather than match a fixed rule - accepted deliberately, since
+  the alternative (a fixed rule) is exactly what gate 4 exists because a fixed rule can't
+  decide. Every AI-assisted verdict is labeled as such in the report (`AI used for verdict:
+  yes`) and carries the reproducibility line, so a human reviewing it knows it's a proposal,
+  not a fact, and can re-run to get another read.

@@ -197,7 +197,7 @@ reference and a Gemini-written narrative each.
   `id`). See `web/pages/base_page.py`'s module docstring for the full correction and the
   `.filter(has_text=...)` workaround used throughout `web/pages/`.
 
-## Non-negotiables (from the brief, kept honest here)
+## Non-negotiables
 
 - No credentials or API keys are committed — `.env` is gitignored; `.env.example` documents
   the shape only.
